@@ -136,11 +136,42 @@ camera_matrix = np.array([
 dist_coeffs = np.zeros((5,1))
 
 
+def pose_to_matrix(pos, orn):
+    R = np.array(p.getMatrixFromQuaternion(orn)).reshape(3,3)
+    T = np.eye(4)
+    T[:3,:3] = R
+    T[:3,3] = pos
+    return T
+
+def invert_transform(T):
+    R = T[:3,:3]
+    t = T[:3,3]
+    T_inv = np.eye(4)
+    T_inv[:3,:3] = R.T
+    T_inv[:3,3] = -R.T @ t
+    return T_inv
+
+def rvec_tvec_to_matrix(rvec, tvec):
+    R,_ = cv2.Rodrigues(rvec)
+    T = np.eye(4)
+    T[:3,:3] = R
+    T[:3,3] = tvec.flatten()
+    return T
+
+def rotation_error(R1, R2):
+    R = R1.T @ R2
+    angle = np.arccos(np.clip((np.trace(R)-1)/2,-1,1))
+    return np.degrees(angle)
+
+
 # Основной цикл
 
 while True:
 
-
+    #p.setJointMotorControl2(bodyIndex=robot, jointIndex=1, targetVelocity=0,
+    #                     controlMode=p.VELOCITY_CONTROL, force=0)
+    #p.setJointMotorControl2(bodyIndex=robot, jointIndex=3, targetVelocity=0,
+    #                     controlMode=p.VELOCITY_CONTROL, force=0)
 
     p.stepSimulation()
 
@@ -192,6 +223,76 @@ while True:
                     tvec,
                     0.3
                 )
+
+
+                
+                # OpenCV pose (camera -> marker)
+                
+                T_cv = rvec_tvec_to_matrix(rvec, tvec)
+
+                
+                # REAL pose from PyBullet
+                
+                marker_pos, marker_orn = p.getBasePositionAndOrientation(marker_body)
+                cam_state = p.getLinkState(robot, camera_link_index, computeForwardKinematics=True)
+
+                cam_pos = cam_state[4]
+                cam_orn = cam_state[5]
+
+                T_world_marker = pose_to_matrix(marker_pos, marker_orn)
+                T_world_cam = pose_to_matrix(cam_pos, cam_orn)
+
+                T_cam_world = invert_transform(T_world_cam)
+
+                T_gt_pb = T_cam_world @ T_world_marker
+
+                
+                # PyBullet camera frame -> OpenCV frame
+                
+                R_fix = np.array([
+                    [-1, 0, 0],
+                    [0,-1, 0],
+                    [0, 0, 1]
+                ])
+
+                T_fix = np.eye(4)
+                T_fix[:3,:3] = R_fix
+
+                T_gt = T_fix @ T_gt_pb
+
+                R_marker_fix = np.array([
+                    [1, 0, 0],
+                    [0,  0, -1],
+                    [0,  1, 0]
+                ])
+
+                T_marker_fix = np.eye(4)
+                T_marker_fix[:3,:3] = R_marker_fix
+
+                T_gt = T_gt @ T_marker_fix
+
+                
+                # ERROR COMPUTATION
+                
+                pos_cv = T_cv[:3,3]
+                pos_gt = T_gt[:3,3]
+
+                pos_error = np.linalg.norm(pos_cv - pos_gt)
+
+                R_cv = T_cv[:3,:3]
+                R_gt = T_gt[:3,:3]
+
+                ang_error = rotation_error(R_gt, R_cv)
+
+                print("------------")
+                print("GT position:", pos_gt)
+                print("CV position:", pos_cv)
+                print("Position error (m):", pos_error)
+                print("Rotation error (deg):", ang_error)
+
+    
+
+
 
     cv2.imshow("camera", frame_bgr)
 
